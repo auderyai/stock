@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import date
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from html import escape
 
 from PyQt6.QtCore import QTimer, Qt
@@ -25,9 +25,20 @@ from krx_research_nextgen.windows.repeated_screen_window import RepeatedScreenWi
 from krx_research_nextgen.workers.task_runner import TaskRunner
 from krx_research_nextgen.widgets.calendar_date_edit import CalendarDateEdit
 from krx_research_nextgen.widgets.result_table import ResultTable
+from krx_research_nextgen.widgets.result_actions import ResultActions
 from krx_research_nextgen.windows.daily_research_window import DailyResearchWindow, SPECS
 from krx_research_nextgen.windows.reusable_code_window import ReusableCodeWindow
 from krx_research.qt.presentation.error_presenter import user_friendly_error
+
+
+@dataclass(frozen=True)
+class ReturnStudyBinding:
+    update_action: str
+    result_action: str
+    title: str
+    controller: object
+    window_factory: object
+    summary: object
 
 
 class Stage4MainWindow(QMainWindow):
@@ -35,12 +46,15 @@ class Stage4MainWindow(QMainWindow):
 
     def __init__(self, main_controller: MainWindowController, screening_controller: ScreeningController,
                  auxiliary_controller, assistant_service, research_window_factory,
-                 daily_research_controller_factory) -> None:
+                 daily_research_controller_factory,
+                 return_studies=()) -> None:
         super().__init__()
         self._main, self._screening, self._auxiliary = main_controller, screening_controller, auxiliary_controller
         self._assistant = assistant_service
         self._research_window_factory = research_window_factory
         self._daily_research_controller_factory = daily_research_controller_factory
+        self._study_updates = {item.update_action: item for item in return_studies}
+        self._study_results = {item.result_action: item for item in return_studies}
         self._assistant.bind_numbered_screen_runner(self._run_numbered_screen)
         self._tasks = TaskRunner(self)
         self._results: list[ScreeningResult] = []
@@ -53,6 +67,7 @@ class Stage4MainWindow(QMainWindow):
         self._repeated_windows: list[RepeatedScreenWindow] = []
         self._research_windows: list[QMainWindow] = []
         self._daily_research_windows: list[DailyResearchWindow] = []
+        self._return_study_windows: list[QMainWindow] = []
         self._code_library_window: ReusableCodeWindow | None = None
         self._navigation_context = None
         self._core_indices_only = False
@@ -122,10 +137,8 @@ class Stage4MainWindow(QMainWindow):
 
         right = QWidget(); right_layout = QVBoxLayout(right); top = QHBoxLayout()
         self.heading = QLabel("스크리닝 항목을 선택하십시오."); self.heading.setStyleSheet("font-size:15px;font-weight:700")
-        self.sync_chart = QCheckBox("결과목록 탐색 · 같은 차트 갱신")
-        self.export_button = QPushButton("결과 엑셀 저장")
-        self.chart_button = QPushButton("선택 종목 차트")
-        top.addWidget(self.heading, 1); top.addWidget(self.sync_chart); top.addWidget(self.export_button); top.addWidget(self.chart_button)
+        self.result_actions = ResultActions()
+        top.addWidget(self.heading, 1); top.addWidget(self.result_actions)
         right_layout.addLayout(top)
         self.result_table = ResultTable()
         content = QSplitter(Qt.Orientation.Vertical); content.addWidget(self.result_table)
@@ -147,12 +160,12 @@ class Stage4MainWindow(QMainWindow):
         self.screen_list.currentRowChanged.connect(self._screen_changed)
         self.core_indices_only.toggled.connect(self._set_core_indices_only)
         self.repeated_button.clicked.connect(self._run_repeated)
-        self.chart_button.clicked.connect(self._open_selected_chart)
+        self.result_actions.chart_requested.connect(self._open_selected_chart)
         self.result_table.chartRequested.connect(self._open_selected_chart)
         self.result_table.currentTickerChanged.connect(self._sync_selection)
         self.search_chart.clicked.connect(self._open_search_chart); self.search_list.itemDoubleClicked.connect(lambda _: self._open_search_chart())
         self.use_comparison.clicked.connect(self._set_comparison); self.near_button.clicked.connect(self._run_near_high)
-        self.export_button.clicked.connect(self._export_results)
+        self.result_actions.export_requested.connect(self._export_results)
         self.ai_send.clicked.connect(self._ask_assistant); self.ai_clear.clicked.connect(self._clear_assistant); self.ai_codes.clicked.connect(self._open_code_library)
 
     def _load_status(self) -> None:
@@ -206,11 +219,53 @@ class Stage4MainWindow(QMainWindow):
             self.source.setCurrentIndex(self.source.findData("database"))
         self.source.setEnabled(not database_only)
         self.source.setToolTip("종가 확정값으로만 판정합니다." if database_only else "")
+        action = spec.action if spec is not None else None
+        button_text = (
+            "연구 DB 갱신 실행" if action in self._study_updates else
+            "조회 화면 열기" if action in self._study_results else
+            "선택 항목 조회 실행"
+        )
+        self.run_button.setText(button_text)
+        is_action = action is not None
+        self.repeated_button.setEnabled(not is_action)
 
     def _run_selected(self) -> None:
         spec = self._selected_spec()
         if not spec: QMessageBox.information(self, "조회", "스크리닝 항목을 선택하십시오."); return
+        if spec.action in self._study_updates: return self._run_return_study(spec.action)
+        if spec.action in self._study_results: return self._open_return_study_results(spec.action)
         self._run_screening(spec.kind, self.rank_limit.value(), spec.market, spec.title)
+
+    def _open_return_study_results(self, action: str) -> None:
+        binding = self._study_results[action]
+        window = binding.window_factory(self)
+        window.stock_requested.connect(self.open_stock_chart)
+        self._return_study_windows.append(window)
+        window.destroyed.connect(
+            lambda _=None, value=window: self._return_study_windows.remove(value)
+            if value in self._return_study_windows else None
+        )
+        window.show(); window.raise_()
+
+    def _run_return_study(self, action: str) -> None:
+        period = self._checked_period()
+        if period is None: return
+        binding = self._study_updates[action]
+        self.run_button.setEnabled(False)
+        self.status.setText(f"{period.end}까지 {binding.title} DB를 갱신하는 중입니다...")
+        self._tasks.submit(
+            lambda: binding.controller.run(period.end),
+            on_result=lambda result: self._return_study_ready(binding, result),
+            on_error=lambda trace: self._show_error(f"{binding.title} DB 오류", trace),
+            on_finished=lambda: self.run_button.setEnabled(True),
+            channel=action,
+        )
+
+    def _return_study_ready(self, binding: ReturnStudyBinding, result) -> None:
+        self._results = []
+        self.result_table.set_frame(None)
+        self.heading.setText(binding.title)
+        self.status.setText(binding.summary(result))
 
     def _run_numbered_screen(self, number: int, period: tuple[date, date], limit: int) -> tuple[str, list[dict]]:
         if number < 1 or number > len(SCREENS):
@@ -316,7 +371,7 @@ class Stage4MainWindow(QMainWindow):
     def _open_chart(self, code: str, task_title: str | None = None) -> None:
         if not code: return
         if task_title: self._active_task_title = task_title
-        if self.sync_chart.isChecked():
+        if self.result_actions.synchronized():
             if self._sync_chart_window is None: self._sync_chart_window = self._new_chart_window(True)
             window = self._sync_chart_window
         else:
@@ -330,7 +385,9 @@ class Stage4MainWindow(QMainWindow):
                            on_error=lambda trace: self._show_error(f"{code} 차트 오류", trace),
                            channel=f"chart:{id(window)}")
 
-    def open_stock_chart(self, code: str, navigation) -> None:
+    def open_stock_chart(self, code: str, navigation, synchronized: bool | None = None) -> None:
+        if synchronized is not None:
+            self.result_actions.sync_chart.setChecked(synchronized)
         self._navigation_context = navigation; self._open_chart(code, navigation.get("title", "수급 대시보드"))
 
     def _chart_ready(self, window, code: str, bundle, navigation=None, task_title: str | None = None) -> None:
@@ -363,7 +420,7 @@ class Stage4MainWindow(QMainWindow):
                                channel=f"chart:{id(window)}")
 
     def _sync_selection(self, *_args) -> None:
-        if self.sync_chart.isChecked() and self._sync_chart_window and self._sync_chart_window.isVisible():
+        if self.result_actions.synchronized() and self._sync_chart_window and self._sync_chart_window.isVisible():
             self._navigation_context = self.result_table.navigation_payload(self._active_task_title)
             self._open_chart(self._selected_result_code())
 

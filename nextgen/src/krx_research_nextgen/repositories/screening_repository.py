@@ -957,6 +957,13 @@ class ScreeningRepository:
         resolved = self._resolve_index_membership(universe, as_of)
         return int(resolved["count"]) if resolved else 0
 
+    def index_membership_as_of(self, universe: str, as_of_date: str) -> str:
+        """Return the SQL-resolved historical snapshot date for one index."""
+        resolved = self._resolve_index_membership(universe.strip().upper(), as_of_date)
+        if not resolved:
+            raise RuntimeError(f"{universe} 구성종목 스냅샷이 없습니다: {as_of_date}")
+        return str(resolved["matched_date"])
+
 
     def _market_sql(self, m: dict[str, str], market_value: str | None):
         if market_value and "market" in m:
@@ -1203,6 +1210,16 @@ class ScreeningRepository:
             stock_column=o["stock_code"],
             as_of_date=latest_date,
         )
+        trading_value = (
+            sql.SQL("cur.{value}::double precision").format(
+                value=sql.Identifier(o["trading_value"])
+            )
+            if "trading_value" in o else
+            sql.SQL("cur.{close}::double precision*COALESCE(cur.{volume}::double precision,0)").format(
+                close=sql.Identifier(o["close"]),
+                volume=sql.Identifier(o["volume"]),
+            )
+        )
 
         q = sql.SQL("""
         SELECT
@@ -1214,7 +1231,7 @@ class ScreeningRepository:
             CASE WHEN old.{close} IS NULL OR old.{close}=0 THEN NULL
                  ELSE (cur.{close}::double precision / old.{close}::double precision - 1.0) * 100.0
             END AS change_pct,
-            NULL::double precision AS trading_value,
+            {trading_value} AS trading_value,
             NULL::double precision AS high_52w,
             NULL::double precision AS distance_from_high_pct
         FROM {ot} cur
@@ -1226,7 +1243,7 @@ class ScreeningRepository:
         WHERE cur.{date} = %s::varchar
           AND {spac}
           {universe_where}
-        ORDER BY change_pct DESC NULLS LAST, cur.{code}
+        ORDER BY change_pct DESC NULLS LAST, trading_value DESC NULLS LAST, cur.{code}
         LIMIT %s
         """).format(
             code=sql.Identifier(o["stock_code"]),
@@ -1239,6 +1256,7 @@ class ScreeningRepository:
             mcode=sql.Identifier(m["stock_code"]),
             spac=spac_filter,
             universe_where=universe_where,
+            trading_value=trading_value,
         )
 
         params = [week_ago, latest_date] + universe_params + [int(query.limit)]
@@ -1501,8 +1519,8 @@ class ScreeningRepository:
 
     def high_52w(self, query: ScreeningQuery) -> list[ScreeningResult]:
         o, m, ot, mt, market_expr, spac_filter = self._common_parts()
-        dates = self._recent_trade_dates(252, query.as_of_date)
-        if not dates:
+        dates = self._recent_trade_dates(253, query.as_of_date)
+        if len(dates) < 253:
             return []
         latest_date = dates[0]
         start_date = dates[-1]
@@ -1576,6 +1594,10 @@ class ScreeningRepository:
           FROM raw
         ), daily AS (
           SELECT daily0.*,
+                 count(daily0.{high}) OVER (
+                   PARTITION BY daily0.{code} ORDER BY daily0.{date}
+                   ROWS BETWEEN 252 PRECEDING AND 1 PRECEDING
+                 ) AS prior_observations,
                  max(daily0.{high}::double precision) OVER (
                    PARTITION BY daily0.{code} ORDER BY daily0.{date}
                    ROWS BETWEEN 252 PRECEDING AND 1 PRECEDING
@@ -1631,6 +1653,7 @@ class ScreeningRepository:
           ON m.{mcode} = cur.{code}
         WHERE cur.{date} = %s::varchar
           AND cur.prior_high_52w IS NOT NULL
+          AND cur.prior_observations = 252
           AND cur.{high}::double precision > cur.prior_high_52w
           AND cur.uncertain_52w_basis=0
           AND COALESCE(cur.{volume}::double precision, 0) > 0

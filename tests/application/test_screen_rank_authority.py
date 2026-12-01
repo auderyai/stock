@@ -32,7 +32,11 @@ class ScreenRankAuthorityTests(unittest.TestCase):
         self.assertEqual(item.market, "KOSPI+KOSDAQ")
 
     def test_only_daily_bollinger_breadth_screens_ignore_rank_limit(self):
-        unranked = {spec.kind for spec in SCREENS if not spec.uses_rank_limit}
+        unranked = {
+            spec.kind
+            for spec in SCREENS
+            if spec.kind is not None and not spec.uses_rank_limit
+        }
         self.assertEqual(unranked, {
             ScreeningKind.DAILY_BOLLINGER_UPPER_BREAKOUT,
             ScreeningKind.DAILY_BOLLINGER_LOWER_BREAKOUT,

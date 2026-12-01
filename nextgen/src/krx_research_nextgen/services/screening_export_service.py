@@ -4,6 +4,8 @@ from collections import defaultdict
 from xml.sax.saxutils import escape
 from zipfile import ZIP_DEFLATED, ZipFile
 
+import pandas as pd
+
 from krx_research_nextgen.models.screening import RepeatedScreenResult, ScreeningResult
 from krx_research_nextgen.presentation.repeated_screen_table import (
     HEADERS as REPEATED_HEADERS,
@@ -38,6 +40,23 @@ class ScreeningExportService:
             f'<sheetData>{"".join(sheet_rows)}</sheetData></worksheet>'
         )
         self._write_workbook(path, sheet_name, sheet)
+
+    def export_frame(
+        self,
+        frame: pd.DataFrame,
+        path: str,
+        sheet_name: str,
+        labels: dict[str, str] | None = None,
+    ) -> None:
+        if frame is None or frame.empty:
+            raise ValueError("저장할 결과가 없습니다.")
+        labels = labels or {}
+        self.export_table(
+            [labels.get(str(column), str(column)) for column in frame.columns],
+            frame.itertuples(index=False, name=None),
+            path,
+            sheet_name,
+        )
 
     def export_repeated(
         self,

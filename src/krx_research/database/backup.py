@@ -9,7 +9,13 @@ from .settings import PostgreSQLSettings
 
 
 def is_checkpoint_table(table: str) -> bool:
-    return any(part in table for part in ("checkpoint", "update_state", "collection_coverage", "ingestion_runs"))
+    return any(part in table for part in (
+        "checkpoint",
+        "update_state",
+        "collection_coverage",
+        "ingestion_runs",
+        "analysis_runs",
+    ))
 
 def pg_dump_backup(settings:PostgreSQLSettings,destination:str|Path)->Path:
     dest=Path(destination).expanduser().resolve();dest.parent.mkdir(parents=True,exist_ok=True)

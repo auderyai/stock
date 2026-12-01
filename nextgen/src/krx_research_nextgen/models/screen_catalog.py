@@ -15,6 +15,7 @@ class ScreenSpec:
     market: str = "ALL"
     uses_rank_limit: bool = True
     database_only: bool = False
+    action: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,4 +55,36 @@ SCREENS = (
     ScreenSpec("당일 볼린저밴드 상단 돌파", ScreeningKind.DAILY_BOLLINGER_UPPER_BREAKOUT, "ALL", False, True),
     ScreenSpec("당일 볼린저밴드 하단 돌파", ScreeningKind.DAILY_BOLLINGER_LOWER_BREAKOUT, "ALL", False, True),
     ScreenSpec("기간 EMA15>EMA10>EMA5 + 최신 종가>EMA15", ScreeningKind.EMA_BEARISH_ALIGNMENT_BREAKOUT, "ALL", True, True),
+    ScreenSpec(
+        "52주 신고가 수익률 연구 DB 갱신",
+        None,
+        "KOSPI+KOSDAQ",
+        False,
+        True,
+        "high_52w_study",
+    ),
+    ScreenSpec(
+        "52주 신고가 수익률 조회",
+        None,
+        "KOSPI+KOSDAQ",
+        False,
+        True,
+        "high_52w_study_results",
+    ),
+    ScreenSpec(
+        "KOSPI200·KOSDAQ150 주간 상승률 상위 30 수익률 연구 DB 갱신",
+        None,
+        CORE_INDEX_UNIVERSE,
+        False,
+        True,
+        "weekly_gainer_study",
+    ),
+    ScreenSpec(
+        "KOSPI200·KOSDAQ150 주간 상승률 상위 30 수익률 조회",
+        None,
+        CORE_INDEX_UNIVERSE,
+        False,
+        True,
+        "weekly_gainer_study_results",
+    ),
 )
