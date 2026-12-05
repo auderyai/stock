@@ -156,6 +156,24 @@ class ArchiveCipherTests(unittest.TestCase):
         first_statement = str(connection.execute.call_args_list[0].args[0])
         self.assertIn("DROP TABLE IF EXISTS", first_statement)
 
+    def test_full_delta_table_replaces_stale_rows_before_insert(self) -> None:
+        connection = MagicMock()
+        cursor = connection.cursor.return_value.__enter__.return_value
+        cursor.copy.return_value.__enter__.return_value = MagicMock()
+        spec = TableSpec("market_core.cloud_stock_universe", ("stock_code",), full_in_delta=True)
+        applier = DeltaArchiveApplier(connection, tables=(spec,))
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as name:
+            root = Path(name)
+            (root / "universe.csv").write_text("stock_code\n005930\n", encoding="utf-8")
+            applier._apply_table(root, {
+                "relation": spec.relation,
+                "columns": ["stock_code"],
+                "file": "universe.csv",
+            })
+
+        statements = [str(call.args[0]) for call in connection.execute.call_args_list]
+        self.assertTrue(any("DELETE FROM" in statement for statement in statements))
+
 
 if __name__ == "__main__":
     unittest.main()

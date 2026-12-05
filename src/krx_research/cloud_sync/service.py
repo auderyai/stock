@@ -27,6 +27,7 @@ from .repository import latest_cloud_date, menu5_complete, open_cloud_connection
 
 
 METADATA_NAME = "latest.json"
+LOCAL_SYNC_NAME = "local-sync.json"
 
 
 class TransientSourceError(CloudArchiveError):
@@ -129,7 +130,7 @@ class StockDriveSyncService:
         with self._context.drive() as drive:
             metadata = self._metadata(drive)
             day = through.isoformat()
-            synced = str(metadata.get("local_synced_through") or "")
+            synced = self._local_synced_through(drive, metadata)
             state_day = str((metadata.get("state") or {}).get("reference_date") or "")
             if not synced or day > synced:
                 raise CloudArchiveError(
@@ -606,14 +607,35 @@ class StockDriveSyncService:
     def _acknowledge_local_sync(
         drive: GoogleDriveClient, metadata: dict[str, Any]
     ) -> str | None:
-        """Record the proven local high-water mark without deleting Drive data."""
+        """Record the local high-water mark without rewriting cloud state metadata."""
         deltas = list(metadata.get("deltas", []))
         if not deltas:
             return None
-        synced_through = max(str(item["reference_date"]) for item in deltas)
-        metadata["local_synced_through"] = synced_through
-        drive.write_json(metadata, name=METADATA_NAME, parent_id=drive.root_folder_id)
+        acknowledgement = drive.read_json(LOCAL_SYNC_NAME, drive.root_folder_id)
+        previous = (
+            str(acknowledgement.get("synced_through") or "")
+            if isinstance(acknowledgement, dict) else ""
+        )
+        synced_through = max(
+            previous, max(str(item["reference_date"]) for item in deltas)
+        )
+        drive.write_json(
+            {"format_version": 1, "synced_through": synced_through},
+            name=LOCAL_SYNC_NAME,
+            parent_id=drive.root_folder_id,
+        )
         return synced_through
+
+    @staticmethod
+    def _local_synced_through(
+        drive: GoogleDriveClient, metadata: dict[str, Any]
+    ) -> str:
+        acknowledgement = drive.read_json(LOCAL_SYNC_NAME, drive.root_folder_id)
+        if isinstance(acknowledgement, dict):
+            value = str(acknowledgement.get("synced_through") or "")
+            if value:
+                return value
+        return str(metadata.get("local_synced_through") or "")
 
     def _git_commit(self) -> str:
         completed = subprocess.run(

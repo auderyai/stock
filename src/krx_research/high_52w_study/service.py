@@ -4,6 +4,7 @@ from datetime import date, timedelta
 from typing import Protocol, Sequence
 
 from .models import (
+    FORMULA_VERSION,
     SIGNAL_START_DATE,
     High52WEvent,
     High52WRunResult,
@@ -22,8 +23,10 @@ class High52WStudyRepository(Protocol):
     def latest_source_date(self) -> date: ...
     def last_completed_target(self) -> date | None: ...
     def existing_event_tickers(self) -> set[str]: ...
+    def requires_event_rebuild(self, formula_version: int) -> bool: ...
     def create_run(self, *, target_date: date, mode: str, source_latest_date: date) -> str: ...
     def upsert_events(self, events: Sequence[High52WEvent]) -> int: ...
+    def remove_outdated_events(self, formula_version: int) -> int: ...
     def upsert_performance(self, target_date: date) -> PerformanceWriteResult: ...
     def total_event_count(self) -> int: ...
     def complete_run(self, run_id: str, *, event_count: int, performance_count: int) -> None: ...
@@ -63,12 +66,16 @@ class High52WStudyService:
             source_latest_date=source_latest,
         )
         try:
-            scan_start = self._scan_start(mode, target)
+            rebuild = self._repository.requires_event_rebuild(FORMULA_VERSION)
+            if rebuild and target != source_latest:
+                raise RuntimeError("계산식 변경 재검증은 원천 DB 최신일까지 실행해야 합니다.")
+            scan_start = self._start_date if rebuild else self._scan_start(mode, target)
             dates = self._signals.trade_dates(scan_start, target)
             if not dates or dates[-1] != target:
                 raise RuntimeError("대상일까지의 저장 거래일을 완전하게 확인하지 못했습니다.")
 
-            known = self._repository.existing_event_tickers()
+            existing = self._repository.existing_event_tickers()
+            known = set() if rebuild or mode == "backfill" else set(existing)
             pending: list[High52WEvent] = []
             for day in dates:
                 signals = list(self._signals.signals(day))
@@ -87,9 +94,14 @@ class High52WStudyService:
                     ))
                     known.add(ticker)
 
-            event_count = self._repository.upsert_events(pending)
+            if rebuild and not pending:
+                raise RuntimeError("계산식 변경 재검증 결과가 0건이므로 기존 사건을 보존합니다.")
+            self._repository.upsert_events(pending)
+            if rebuild:
+                self._repository.remove_outdated_events(FORMULA_VERSION)
             performance = self._repository.upsert_performance(target)
             total_events = self._repository.total_event_count()
+            event_count = max(0, total_events - len(existing))
             if total_events <= 0:
                 raise RuntimeError("52주 신고가 사건이 0건이므로 완료 처리하지 않습니다.")
             if performance.expected_rows != performance.stored_rows:

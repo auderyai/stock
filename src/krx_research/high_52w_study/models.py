@@ -6,7 +6,7 @@ from decimal import Decimal
 
 
 SIGNAL_START_DATE = date(2026, 6, 1)
-FORMULA_VERSION = 1
+FORMULA_VERSION = 2
 VIRTUAL_SHARES = 100
 
 

@@ -11,7 +11,11 @@
 - 메뉴 7은 메뉴 5를 중복 실행하지 않도록 `--no-investor`를 사용합니다.
 - 성공한 경우에만 일일 변경분과 다음 작업 상태를 AES-256-GCM으로 암호화해 Drive에 올립니다.
 - PC는 `sync-local`로 아직 반영하지 않은 변경분만 PostgreSQL `UPSERT`합니다.
+- 전체 목록으로 전달되는 `cloud_stock_universe`는 델타 적용 시 교체하여 이전 날짜에만
+  존재하던 종목이 로컬 대상 목록에 남지 않도록 합니다.
 - 적용 이력은 `market_core.drive_sync_batches`에 기록되어 재실행해도 중복 반영되지 않습니다.
+- 로컬 반영 확인은 클라우드 작업 상태와 분리된 `local-sync.json`에 기록하여, 메뉴 9와
+  GitHub 체크포인트 저장이 겹쳐도 `latest.json`의 최신 진행 상태를 덮어쓰지 않습니다.
 
 Google Drive OAuth 범위는 `drive.file`이며 이 프로그램이 만든 파일에만 접근합니다. OAuth JSON,
 refresh token, DB 비밀번호, LS API 비밀값과 암호화 키는 Git에 저장하지 않습니다.

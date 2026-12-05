@@ -122,6 +122,14 @@ class PostgreSQLHigh52WStudyRepository(BaseDataRepository):
         rows = self.conn.execute("SELECT ticker::text FROM market.high_52w_events").fetchall()
         return {str(row["ticker"]).strip().zfill(6) for row in rows}
 
+    def requires_event_rebuild(self, formula_version: int) -> bool:
+        row = self.conn.execute(
+            "SELECT EXISTS (SELECT 1 FROM market.high_52w_events "
+            "WHERE formula_version<>%s) AS value",
+            (formula_version,),
+        ).fetchone()
+        return bool(row["value"])
+
     def create_run(self, *, target_date: date, mode: str, source_latest_date: date) -> str:
         run_id = str(uuid4())
         self.conn.execute(
@@ -135,11 +143,20 @@ class PostgreSQLHigh52WStudyRepository(BaseDataRepository):
         if not events:
             return 0
         query = """
-            INSERT INTO market.high_52w_events
+            INSERT INTO market.high_52w_events AS current
               (ticker,signal_date,entry_close,shares,entry_value,prior_high_52w,
                formula_version,source_last_date)
             VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
-            ON CONFLICT (ticker) DO NOTHING
+            ON CONFLICT (ticker) DO UPDATE SET
+              signal_date=EXCLUDED.signal_date,
+              entry_close=EXCLUDED.entry_close,
+              shares=EXCLUDED.shares,
+              entry_value=EXCLUDED.entry_value,
+              prior_high_52w=EXCLUDED.prior_high_52w,
+              formula_version=EXCLUDED.formula_version,
+              source_last_date=EXCLUDED.source_last_date
+            WHERE current.formula_version<EXCLUDED.formula_version
+               OR EXCLUDED.signal_date<current.signal_date
         """
         values = [(
             event.ticker,
@@ -154,6 +171,14 @@ class PostgreSQLHigh52WStudyRepository(BaseDataRepository):
         with self.conn.transaction():
             cursor = self.conn.cursor()
             cursor.executemany(query, values)
+            return max(0, cursor.rowcount)
+
+    def remove_outdated_events(self, formula_version: int) -> int:
+        with self.conn.transaction():
+            cursor = self.conn.execute(
+                "DELETE FROM market.high_52w_events WHERE formula_version<>%s",
+                (formula_version,),
+            )
             return max(0, cursor.rowcount)
 
     def upsert_performance(self, target_date: date) -> PerformanceWriteResult:
@@ -240,6 +265,11 @@ class PostgreSQLHigh52WStudyRepository(BaseDataRepository):
             index_daily=sql.Identifier(self.settings.core_schema, "index_ohlcv_daily"),
         )
         with self.conn.transaction():
+            self.conn.execute(
+                "DELETE FROM market.high_52w_daily_performance p "
+                "USING market.high_52w_events e "
+                "WHERE p.event_id=e.event_id AND p.valuation_date<e.signal_date"
+            )
             self.conn.execute(query, (target_date,))
         expected = self._performance_source_count(target_date)
         row = self.conn.execute(

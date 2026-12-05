@@ -422,6 +422,8 @@ class DeltaArchiveApplier:
             with cursor.copy(copy_query) as copy:
                 while chunk := stream.read(1024 * 1024):
                     copy.write(chunk)
+        if spec.full_in_delta:
+            self._conn.execute(sql.SQL("DELETE FROM {}").format(relation))
         non_keys = [column for column in columns if column not in spec.key_columns]
         insert = sql.SQL("INSERT INTO {} ({}) SELECT {} FROM {}").format(
             relation,

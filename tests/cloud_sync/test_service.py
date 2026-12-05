@@ -309,8 +309,52 @@ class CloudSyncServiceTests(unittest.TestCase):
 
         self.assertEqual("2026-10-01", synced)
         drive.delete.assert_not_called()
-        self.assertEqual("2026-10-01", metadata["local_synced_through"])
+        self.assertNotIn("local_synced_through", metadata)
         self.assertEqual(["old", "kept"], [item["id"] for item in metadata["deltas"]])
+        self.assertEqual("local-sync.json", drive.write_json.call_args.kwargs["name"])
+        self.assertEqual(
+            "2026-10-01", drive.write_json.call_args.args[0]["synced_through"]
+        )
+
+    def test_sync_acknowledgement_never_moves_backward(self) -> None:
+        service = StockDriveSyncService(SyncContext(
+            Path.cwd(), DriveCredentials("id", "secret", "refresh", "folder", "key")
+        ))
+        drive = MagicMock(root_folder_id="folder")
+        drive.read_json.return_value = {
+            "format_version": 1, "synced_through": "2026-10-14"
+        }
+
+        synced = service._acknowledge_local_sync(
+            drive, {"deltas": [{"reference_date": "2026-10-13"}]}
+        )
+
+        self.assertEqual("2026-10-14", synced)
+        self.assertEqual(
+            "2026-10-14", drive.write_json.call_args.args[0]["synced_through"]
+        )
+
+    def test_cleanup_prefers_separate_local_acknowledgement(self) -> None:
+        service = StockDriveSyncService(SyncContext(
+            Path.cwd(), DriveCredentials("id", "secret", "refresh", "folder", "key")
+        ))
+        drive = MagicMock(root_folder_id="folder")
+        drive.__enter__.return_value = drive
+        drive.read_json.return_value = {
+            "format_version": 1, "synced_through": "2026-10-14"
+        }
+        metadata = {
+            "state": {"reference_date": "2026-10-14"},
+            "local_synced_through": "2026-10-13",
+            "stage_dates": {"2026-10-14": "menu7"},
+            "deltas": [{"id": "new", "reference_date": "2026-10-14"}],
+        }
+        with patch.object(SyncContext, "drive", return_value=drive), patch.object(
+            service, "_metadata", return_value=metadata
+        ):
+            result = service.cleanup_synced(date(2026, 10, 14))
+
+        self.assertEqual("ready-to-delete", result["status"])
 
     def test_manual_cleanup_deletes_only_synced_menu7_deltas(self) -> None:
         service = StockDriveSyncService(SyncContext(

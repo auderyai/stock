@@ -5,14 +5,15 @@
 ## 작업 전
 
 1. `git status --short`로 사용자 변경과 작업 범위를 확인하고 관련 없는 파일을 보존한다.
-2. `docs/engineering/ENGINEERING_PRINCIPLES_KO.md`와 변경 영역의 기존 Policy, Strategy,
+2. 모든 프로그램 작성·수정 전에 저장소 루트의 `primary_rule.md`를 반드시 확인한다.
+3. `docs/engineering/ENGINEERING_PRINCIPLES_KO.md`와 변경 영역의 기존 Policy, Strategy,
    Presenter, Controller, Service, Repository를 먼저 확인한다.
-3. 52주 신고가 탐색·가상매수·수익률 분석·관련 DB 또는 일일 실행 작업을 작성하거나
+4. 52주 신고가 탐색·가상매수·수익률 분석·관련 DB 또는 일일 실행 작업을 작성하거나
    수정할 때는 `docs/requirements/HIGH_52W_RETURN_STUDY_DB_KO.md`를 먼저 확인한다.
-4. KOSPI200·KOSDAQ150 주간 상승률 Top30 선정·가상매수·수익률 분석·관련 DB 또는
+5. KOSPI200·KOSDAQ150 주간 상승률 Top30 선정·가상매수·수익률 분석·관련 DB 또는
    일일 실행 작업을 작성하거나 수정할 때는
    `docs/requirements/INDEX_WEEKLY_TOP30_RETURN_STUDY_DB_KO.md`를 먼저 확인한다.
-5. 다음 명령으로 불변 원칙 목록을 확인한다.
+6. 다음 명령으로 불변 원칙 목록을 확인한다.
 
 ```powershell
 $env:PYTHONPATH='src'
@@ -21,6 +22,7 @@ $env:PYTHONPATH='src'
 
 ## 구현
 
+- `primary_rule.md`의 객체지향·Qt·SQL Repository·모듈화·무복제 원칙을 최우선으로 지킨다.
 - 한 객체는 한 책임만 갖게 하고 View → Controller → Service → Repository 의존 방향을 지킨다.
 - 기존 공통 객체를 확장하며 화면·실행 파일에 동일 규칙을 다시 구현하지 않는다.
 - 중복, 임시방편, 우회 분기, 불필요한 추상화를 만들지 않고 전체 코드 길이를 최소화한다.

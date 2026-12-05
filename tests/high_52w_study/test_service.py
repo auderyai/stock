@@ -22,21 +22,25 @@ class _Signals:
 
 
 class _Repository:
-    def __init__(self, *, existing=(), completed=None, performance=(2, 2)):
+    def __init__(self, *, existing=(), completed=None, performance=(2, 2), rebuild=False):
         self.existing = set(existing)
         self.completed = completed
         self.performance = PerformanceWriteResult(*performance)
         self.events = []
         self.status = None
+        self.rebuild = rebuild
+        self.removed_outdated = False
 
     def ensure_schema(self): pass
     def latest_source_date(self): return date(2026, 6, 3)
     def last_completed_target(self): return self.completed
     def existing_event_tickers(self): return set(self.existing)
+    def requires_event_rebuild(self, _): return self.rebuild
     def create_run(self, **_):
         return "run-1"
     def upsert_events(self, events):
         self.events.extend(events); self.existing.update(x.ticker for x in events); return len(events)
+    def remove_outdated_events(self, _): self.removed_outdated = True; return 0
     def upsert_performance(self, _): return self.performance
     def total_event_count(self): return len(self.existing)
     def complete_run(self, _run_id, **_):
@@ -74,6 +78,20 @@ class High52WStudyServiceTests(unittest.TestCase):
         High52WStudyService(signals, repository).run(mode="daily", target_date=target)
 
         self.assertEqual(signals.requested, [target])
+
+    def test_formula_change_rebuilds_from_start_and_reconciles_events(self):
+        first, target = date(2026, 6, 1), date(2026, 6, 3)
+        signals = _Signals({first: [_signal("005930", first)], target: []})
+        repository = _Repository(
+            existing=("005930",), completed=date(2026, 6, 2),
+            performance=(1, 1), rebuild=True,
+        )
+
+        High52WStudyService(signals, repository).run(mode="daily", target_date=target)
+
+        self.assertEqual(signals.requested, [first, target])
+        self.assertEqual([event.signal_date for event in repository.events], [first])
+        self.assertTrue(repository.removed_outdated)
 
     def test_incomplete_performance_fails_run(self):
         target = date(2026, 6, 3)

@@ -1519,11 +1519,10 @@ class ScreeningRepository:
 
     def high_52w(self, query: ScreeningQuery) -> list[ScreeningResult]:
         o, m, ot, mt, market_expr, spac_filter = self._common_parts()
-        dates = self._recent_trade_dates(253, query.as_of_date)
-        if len(dates) < 253:
+        dates = self._recent_trade_dates(1, query.as_of_date)
+        if not dates:
             return []
         latest_date = dates[0]
-        start_date = dates[-1]
 
         universe, value = self._market_filter(query.market)
         universe_where, universe_params = self._universe_sql(
@@ -1570,13 +1569,27 @@ class ScreeningRepository:
         )
 
         q = sql.SQL("""
-        WITH source AS (
-          SELECT o.*,
-                 lag(o.{close}::double precision) OVER (
-                   PARTITION BY o.{code} ORDER BY o.{date}
+        WITH target_codes AS (
+          SELECT DISTINCT target.{code} AS stock_code
+          FROM {ot} target
+          WHERE target.{date} = %s::varchar
+        ), history AS (
+          SELECT sample.*
+          FROM target_codes target
+          CROSS JOIN LATERAL (
+            SELECT o.*
+            FROM {ot} o
+            WHERE o.{code} = target.stock_code
+              AND o.{date} <= %s::varchar
+            ORDER BY o.{date} DESC
+            LIMIT 253
+          ) sample
+        ), source AS (
+          SELECT history.*,
+                 lag(history.{close}::double precision) OVER (
+                   PARTITION BY history.{code} ORDER BY history.{date}
                  ) AS raw_previous_close
-          FROM {ot} o
-          WHERE o.{date} BETWEEN %s::varchar AND %s::varchar
+          FROM history
         ), events AS (
           SELECT source.*, {event_factor} AS event_factor FROM source
         ), raw AS (
@@ -1685,11 +1698,10 @@ class ScreeningRepository:
             universe_where=universe_where,
         )
 
-        params = [start_date, latest_date, latest_date] + universe_params + [int(query.limit)]
+        params = [latest_date, latest_date, latest_date] + universe_params + [int(query.limit)]
         self.last_metrics.update({
             "latest_date": latest_date,
-            "range_start_date": start_date,
-            "range_trade_days": len(dates),
+            "per_stock_history_rows": 253,
             "universe": universe,
         })
         return self._rows_to_results(self._execute_timed(q, params))

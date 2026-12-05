@@ -2,7 +2,12 @@ from __future__ import annotations
 
 import unittest
 
-from krx_research.high_52w_study.repository import SCHEMA_STATEMENTS
+from inspect import getsource
+
+from krx_research.high_52w_study.repository import (
+    PostgreSQLHigh52WStudyRepository,
+    SCHEMA_STATEMENTS,
+)
 
 
 class High52WRepositorySchemaTests(unittest.TestCase):
@@ -15,6 +20,11 @@ class High52WRepositorySchemaTests(unittest.TestCase):
         self.assertIn("benchmark_return_pct", schema)
         self.assertIn("average_excess_return_pct", schema)
         self.assertIn("holding_session IN (1,5,10,20,60,120,252)", schema)
+
+    def test_reconciliation_removes_performance_before_corrected_signal_date(self):
+        source = getsource(PostgreSQLHigh52WStudyRepository.upsert_performance)
+
+        self.assertIn("p.valuation_date<e.signal_date", source)
 
 
 if __name__ == "__main__":
