@@ -3,20 +3,21 @@ from __future__ import annotations
 import pandas as pd
 from PyQt6.QtCore import QTimer, Qt, pyqtSignal
 from PyQt6.QtWidgets import (
-    QCheckBox, QComboBox, QGroupBox, QHBoxLayout, QLabel, QMainWindow,
-    QPushButton, QSpinBox, QSplitter,
+    QComboBox, QGroupBox, QHBoxLayout, QLabel, QMainWindow, QSplitter,
     QSizePolicy, QTextEdit, QVBoxLayout, QWidget,
 )
 
-from krx_research_nextgen.models.chart_data import ChartBundle, STRATEGY_OPTIONS, TIMEFRAME_LABELS
-from krx_research_nextgen.models.screening import ScreeningResult
+from krx_research_nextgen.models.chart_data import (
+    ChartBundle, ChartDisplayOptions, STRATEGY_OPTIONS, TIMEFRAME_LABELS,
+)
 from krx_research_nextgen.presentation.embedded_finplot_widget import EmbeddedFinplotWidget
-from krx_research_nextgen.presentation.screening_table import LABELS, result_frame
+from krx_research_nextgen.widgets.chart_controls import ChartControlPanel
 from krx_research_nextgen.widgets.result_table import ResultTable
 
 
 class ChartWindow(QMainWindow):
-    reload_requested = pyqtSignal(str, int, int, str)
+    reload_requested = pyqtSignal(str, object)
+    display_options_changed = pyqtSignal(object)
     ticker_changed = pyqtSignal(str)
     scenario_requested = pyqtSignal(object, str)
 
@@ -44,23 +45,12 @@ class ChartWindow(QMainWindow):
         reason_text.setReadOnly(True); reason_text.setMaximumHeight(92); reason_row.addWidget(reason_text)
         insight.addWidget(strategy, 5); insight.addWidget(reason, 7)
 
-        controls = QGroupBox("차트 표시 선택"); row = QHBoxLayout(controls)
-        row.addWidget(QLabel("봉 주기")); self.timeframe = QComboBox()
-        for code, label in TIMEFRAME_LABELS.items(): self.timeframe.addItem(label, code)
-        row.addWidget(self.timeframe)
-        row.addWidget(QLabel("표시 봉수")); self.days = QSpinBox(); self.days.setRange(0, 100000); self.days.setSpecialValueText("전체"); self.days.setValue(500); row.addWidget(self.days)
-        row.addWidget(QLabel("매물대 구간")); self.profile = QSpinBox(); self.profile.setRange(6, 20); self.profile.setValue(15); row.addWidget(self.profile)
-        apply_button = QPushButton("적용"); apply_button.clicked.connect(self._reload); row.addWidget(apply_button)
-        full_button = QPushButton("전체기간"); full_button.clicked.connect(lambda: (self.days.setValue(0), self._reload())); row.addWidget(full_button)
-        self.scenario_button = QPushButton("보조지표 시나리오·AI"); self.scenario_button.clicked.connect(self._scenario); row.addWidget(self.scenario_button)
-        self.flags = {}
-        for key, title, checked in (
-            ("volume", "거래량", True), ("rsi", "RSI(14,9)", True), ("macd", "MACD 오실레이터", True),
-            ("stochastic", "스토캐스틱 슬로우(5,3,3)", True), ("institution", "기관 수급", False),
-            ("foreign", "외국인 수급", False), ("individual", "개인 수급", False),
-        ):
-            box = QCheckBox(title); box.setChecked(checked); box.toggled.connect(self._visibility); self.flags[key] = box; row.addWidget(box)
-        row.addStretch(1); layout.addWidget(controls)
+        self.controls = ChartControlPanel()
+        self.controls.reload_requested.connect(self._reload)
+        self.controls.visibility_changed.connect(self._visibility)
+        self.controls.options_changed.connect(self.display_options_changed.emit)
+        self.controls.scenario_requested.connect(self._scenario)
+        layout.addWidget(self.controls)
         self.status = QLabel("차트 자료를 불러오는 중입니다..."); layout.addWidget(self.status)
         self.splitter.addWidget(page)
 
@@ -80,23 +70,18 @@ class ChartWindow(QMainWindow):
             self._splitter_initialized = True
             QTimer.singleShot(0, lambda: self.splitter.setSizes([1360, 320] if self._navigation_enabled else [1680, 0]))
 
+    def begin_load(self, code: str) -> None:
+        self._code = str(code).strip()
+        self.status.setText(f"{self._code} 차트 자료를 불러오는 중입니다...")
+
     def show_bundle(self, code: str, bundle: ChartBundle, task_title: str | None = None) -> None:
-        timeframe = str(self.timeframe.currentData())
+        options = self.display_options(); timeframe = options.timeframe
         if task_title: self._task_title = task_title
-        self._code, self._bundle = code, bundle; self.chart.render(bundle, profile_bins=self.profile.value(), timeframe=timeframe); self._visibility(); self._show_strategy()
+        self._code, self._bundle = code, bundle
+        self.chart.render(bundle, profile_bins=options.profile_bins, timeframe=timeframe)
+        self._visibility(); self._show_strategy()
         self.setWindowTitle(f"{self._task_title} · PyQt6 · Finplot")
         self.status.setText(f"{bundle.symbol} · {TIMEFRAME_LABELS[timeframe]} · 최근 {len(bundle.frame):,}개 봉")
-
-    def set_navigation(self, rows: list[ScreeningResult], selected: str) -> None:
-        self._guard = True
-        try:
-            self.navigation.set_frame(
-                result_frame(rows).drop(columns="trade_date"), labels=LABELS
-            )
-            if selected:
-                self.navigation.select_ticker(selected)
-        finally:
-            self._guard = False
 
     def set_navigation_data(self, headers, items, selected: str, alignments=None) -> None:
         self._guard = True
@@ -122,15 +107,20 @@ class ChartWindow(QMainWindow):
 
     def _reload(self) -> None:
         if self._code:
-            limit = self.days.value() or 100000
-            self.reload_requested.emit(self._code, limit, self.profile.value(), str(self.timeframe.currentData()))
+            self.reload_requested.emit(self._code, self.display_options())
+
+    def display_options(self) -> ChartDisplayOptions:
+        return self.controls.options()
+
+    def set_display_options(self, options: ChartDisplayOptions) -> None:
+        self.controls.set_options(options); self._visibility()
 
     def _visibility(self) -> None:
+        options = self.display_options()
         self.chart.set_panel_visibility(
-            volume=self.flags["volume"].isChecked(), rsi=self.flags["rsi"].isChecked(),
-            stochastic=self.flags["stochastic"].isChecked(), macd=self.flags["macd"].isChecked(),
-            institution=self.flags["institution"].isChecked(), foreign=self.flags["foreign"].isChecked(),
-            individual=self.flags["individual"].isChecked(),
+            volume=options.volume, rsi=options.rsi, stochastic=options.stochastic,
+            macd=options.macd, institution=options.institution,
+            foreign=options.foreign, individual=options.individual,
         )
 
     def _scenario(self) -> None:

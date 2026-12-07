@@ -24,13 +24,16 @@ class _Source:
 
 
 class _Repository:
-    def __init__(self, counts=None, performance=(60, 60)):
+    def __init__(self, counts=None, performance=(60, 60), rebuild=False):
         self.counts = counts or {}; self.performance = PerformanceWriteResult(*performance); self.status = None
+        self.rebuild = rebuild; self.events = []
     def ensure_schema(self): pass
     def latest_source_date(self): return WEEK
     def selection_counts(self): return self.counts
+    def requires_event_rebuild(self, _): return self.rebuild
     def create_run(self, **_): return "run"
     def upsert_events(self, events):
+        self.events.extend(events); self.rebuild = False
         return {name: sum(event.signal.index_universe == name for event in events) for name in ("KOSPI200", "KOSDAQ150")}
     def upsert_performance(self, _): return self.performance
     def total_event_count(self): return 60
@@ -49,6 +52,15 @@ class WeeklyGainerStudyServiceTests(unittest.TestCase):
         counts = {(name, WEEK): 30 for name in ("KOSPI200", "KOSDAQ150")}
         result = WeeklyGainerStudyService(_Source(), _Repository(counts)).run(mode="daily", target_date=WEEK)
         self.assertEqual((0, 0), (result.actual_kospi200_count, result.actual_kosdaq150_count))
+
+    def test_formula_change_rebuilds_complete_selections(self):
+        counts = {(name, WEEK): 30 for name in ("KOSPI200", "KOSDAQ150")}
+        repository = _Repository(counts, rebuild=True)
+
+        result = WeeklyGainerStudyService(_Source(), repository).run(mode="daily", target_date=WEEK)
+
+        self.assertEqual(60, len(repository.events))
+        self.assertEqual((30, 30), (result.actual_kospi200_count, result.actual_kosdaq150_count))
 
     def test_partial_selection_is_never_completed(self):
         repository = _Repository({("KOSPI200", WEEK): 29})

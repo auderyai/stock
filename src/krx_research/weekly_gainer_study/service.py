@@ -5,6 +5,7 @@ from typing import Protocol, Sequence
 
 from .models import (
     FIRST_WEEK_END,
+    FORMULA_VERSION,
     TOP_COUNT,
     UNIVERSES,
     PerformanceWriteResult,
@@ -23,6 +24,7 @@ class WeeklyGainerStudyRepository(Protocol):
     def ensure_schema(self) -> None: ...
     def latest_source_date(self) -> date: ...
     def selection_counts(self) -> dict[tuple[str, date], int]: ...
+    def requires_event_rebuild(self, formula_version: int) -> bool: ...
     def create_run(self, *, target_date: date, target_week_end: date, mode: str, source_latest_date: date) -> str: ...
     def upsert_events(self, events: Sequence[WeeklyGainerEvent]) -> dict[str, int]: ...
     def upsert_performance(self, target_date: date) -> PerformanceWriteResult: ...
@@ -57,15 +59,18 @@ class WeeklyGainerStudyService:
         )
         try:
             known = self._repository.selection_counts()
+            rebuild = self._repository.requires_event_rebuild(FORMULA_VERSION)
+            if rebuild and target != source_latest:
+                raise RuntimeError("계산식 변경 재검증은 원천 DB 최신일까지 실행해야 합니다.")
             expected = dict.fromkeys(UNIVERSES, 0)
             pending: list[WeeklyGainerEvent] = []
             for week_end in weeks:
                 for universe in UNIVERSES:
                     count = known.get((universe, week_end), 0)
-                    if count == TOP_COUNT:
-                        continue
-                    if count:
+                    if count not in {0, TOP_COUNT}:
                         raise RuntimeError(f"부분 선정 자료가 있습니다: {universe} {week_end} {count}/{TOP_COUNT}")
+                    if count == TOP_COUNT and not rebuild:
+                        continue
                     rows = list(self._signals.signals(universe, week_end))
                     if len(rows) != TOP_COUNT or {row.rank for row in rows} != set(range(1, TOP_COUNT + 1)):
                         raise RuntimeError(f"Top30 완전성 검증 실패: {universe} {week_end} {len(rows)}/{TOP_COUNT}")
@@ -75,6 +80,8 @@ class WeeklyGainerStudyService:
             actual = self._repository.upsert_events(pending)
             if actual != expected:
                 raise RuntimeError(f"사건 저장 완전성 검증 실패: expected={expected}, actual={actual}")
+            if self._repository.requires_event_rebuild(FORMULA_VERSION):
+                raise RuntimeError("계산식 변경 사건 재검증이 완료되지 않았습니다.")
             performance = self._repository.upsert_performance(target)
             total_events = self._repository.total_event_count()
             if total_events <= 0:

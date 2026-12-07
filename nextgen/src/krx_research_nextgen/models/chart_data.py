@@ -13,6 +13,36 @@ STRATEGY_OPTIONS = ("전체", "엘리어트 파동", "제시 리버모어", "알
 
 
 @dataclass(frozen=True)
+class ChartDisplayOptions:
+    """Qt-free chart selection shared by every chart-opening path."""
+
+    timeframe: str = "D"
+    bars: int = 500
+    profile_bins: int = 15
+    volume: bool = True
+    rsi: bool = True
+    macd: bool = True
+    stochastic: bool = True
+    institution: bool = False
+    foreign: bool = False
+    individual: bool = False
+
+    def __post_init__(self) -> None:
+        normalized = str(self.timeframe).strip().upper()
+        if normalized not in TIMEFRAME_LABELS:
+            raise ValueError(f"Unsupported chart timeframe: {self.timeframe}")
+        if not 0 <= int(self.bars) <= 100_000:
+            raise ValueError("표시 봉수는 0~100000 사이여야 합니다.")
+        if not 6 <= int(self.profile_bins) <= 20:
+            raise ValueError("매물대 구간 수는 6~20 사이여야 합니다.")
+        object.__setattr__(self, "timeframe", normalized)
+
+    @property
+    def load_limit(self) -> int:
+        return int(self.bars) or 100_000
+
+
+@dataclass(frozen=True)
 class StrategyAssessment:
     strategy: str
     state: str

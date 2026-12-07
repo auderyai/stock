@@ -127,6 +127,14 @@ class PostgreSQLWeeklyGainerStudyRepository(BaseDataRepository):
         ).fetchall()
         return {(row["index_universe"], row["selection_week_end"]): row["value"] for row in rows}
 
+    def requires_event_rebuild(self, formula_version: int) -> bool:
+        row = self.conn.execute(
+            "SELECT EXISTS (SELECT 1 FROM market.weekly_gainer_events "
+            "WHERE formula_version<>%s) AS value",
+            (formula_version,),
+        ).fetchone()
+        return bool(row["value"])
+
     def create_run(self, *, target_date: date, target_week_end: date, mode: str, source_latest_date: date) -> str:
         run_id = str(uuid4())
         self.conn.execute(
@@ -140,11 +148,14 @@ class PostgreSQLWeeklyGainerStudyRepository(BaseDataRepository):
     def upsert_events(self, events: Sequence[WeeklyGainerEvent]) -> dict[str, int]:
         counts = dict.fromkeys(UNIVERSES, 0)
         query = """
-            INSERT INTO market.weekly_gainer_events
+            INSERT INTO market.weekly_gainer_events AS current
               (index_universe,selection_week_end,membership_as_of,rank,ticker,
                weekly_return_pct,entry_close,shares,entry_value,formula_version,source_last_date)
             VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
-            ON CONFLICT (index_universe,selection_week_end,ticker) DO NOTHING
+            ON CONFLICT (index_universe,selection_week_end,ticker) DO UPDATE SET
+              weekly_return_pct=EXCLUDED.weekly_return_pct,
+              formula_version=EXCLUDED.formula_version,
+              source_last_date=EXCLUDED.source_last_date
             RETURNING index_universe
         """
         with self.conn.transaction():

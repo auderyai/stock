@@ -16,6 +16,7 @@ from PyQt6.QtWidgets import (
 from krx_research_nextgen.controllers.main_window_controller import MainWindowController
 from krx_research_nextgen.controllers.screening_controller import ScreeningController
 from krx_research_nextgen.models.screen_catalog import SCREENS, SCREEN_UNIVERSE_POLICY, ScreenSpec
+from krx_research_nextgen.models.chart_data import ChartDisplayOptions
 from krx_research_nextgen.models.screening import DateRange, ScreeningKind, ScreeningResult
 from krx_research_nextgen.presentation.ai_result_table import navigation_payload
 from krx_research_nextgen.presentation.screening_table import LABELS, result_frame
@@ -72,6 +73,7 @@ class Stage4MainWindow(QMainWindow):
         self._navigation_context = None
         self._core_indices_only = False
         self._active_task_title = "종목 차트"
+        self._chart_display_options = ChartDisplayOptions()
         self._search_timer = QTimer(self)
         self._search_timer.setSingleShot(True); self._search_timer.setInterval(250)
         self.setWindowTitle("KRX Stock · PyQt6 · PostgreSQL")
@@ -376,14 +378,8 @@ class Stage4MainWindow(QMainWindow):
             window = self._sync_chart_window
         else:
             window = self._new_chart_window(False); self._chart_windows.append(window)
-        self._chart_window = window; window.status.setText(f"{code} 차트 자료를 불러오는 중입니다...")
-        window.show(); window.raise_(); self._current_code = code
-        navigation = self._navigation_context
-        title = self._active_task_title
-        self._tasks.submit(lambda: self._main.prepare_chart(code, limit=500),
-                           on_result=lambda bundle,w=window,c=code,n=navigation,t=title: self._chart_ready(w, c, bundle, n, t),
-                           on_error=lambda trace: self._show_error(f"{code} 차트 오류", trace),
-                           channel=f"chart:{id(window)}")
+        self._chart_window = window
+        self._request_chart(window, code, self._navigation_context, self._active_task_title)
 
     def open_stock_chart(self, code: str, navigation, synchronized: bool | None = None) -> None:
         if synchronized is not None:
@@ -393,16 +389,26 @@ class Stage4MainWindow(QMainWindow):
     def _chart_ready(self, window, code: str, bundle, navigation=None, task_title: str | None = None) -> None:
         if not window.isVisible(): return
         window.show_bundle(code, bundle, task_title)
-        if window is self._sync_chart_window:
-            if navigation: window.set_navigation_data(navigation["headers"], navigation["items"], code, navigation.get("alignments"))
-            else: window.set_navigation(self._results, code)
+        if window is self._sync_chart_window and navigation is not None:
+            window.set_navigation_data(
+                navigation["headers"], navigation["items"], code,
+                navigation.get("alignments"),
+            )
 
     def _new_chart_window(self, navigation: bool) -> ChartWindow:
         window = ChartWindow(navigation)
-        window.reload_requested.connect(self._reload_chart); window.ticker_changed.connect(self._open_chart)
+        window.set_display_options(self._chart_display_options)
+        window.reload_requested.connect(self._reload_chart)
+        window.display_options_changed.connect(self._remember_chart_display_options)
+        window.ticker_changed.connect(lambda code, selected=window: self._request_chart(selected, code))
         window.scenario_requested.connect(self._open_scenario)
-        window.destroyed.connect(lambda _=None, w=window: self._chart_windows.remove(w) if w in self._chart_windows else None)
+        window.destroyed.connect(lambda _=None, value=window: self._chart_closed(value))
         return window
+
+    def _chart_closed(self, window: ChartWindow) -> None:
+        if window in self._chart_windows: self._chart_windows.remove(window)
+        if window is self._sync_chart_window: self._sync_chart_window = None
+        if window is self._chart_window: self._chart_window = None
 
     def _open_scenario(self, frame, code: str) -> None:
         window = ScenarioWindow(self._main, frame, code, self)
@@ -410,14 +416,28 @@ class Stage4MainWindow(QMainWindow):
         window.destroyed.connect(lambda _=None, w=window: self._scenario_windows.remove(w) if w in self._scenario_windows else None)
         window.show(); window.raise_()
 
-    def _reload_chart(self, code: str, limit: int, _profile: int, timeframe: str) -> None:
+    def _remember_chart_display_options(self, options: ChartDisplayOptions) -> None:
+        self._chart_display_options = options
+
+    def _request_chart(self, window: ChartWindow, code: str, navigation=None,
+                       task_title: str | None = None) -> None:
+        options = window.display_options(); self._remember_chart_display_options(options)
+        window.begin_load(code)
+        window.show(); window.raise_(); self._current_code = code
+        self._tasks.submit(
+            lambda: self._main.prepare_chart(
+                code, limit=options.load_limit, timeframe=options.timeframe,
+            ),
+            on_result=lambda bundle, w=window, c=code, n=navigation, t=task_title: self._chart_ready(w, c, bundle, n, t),
+            on_error=lambda trace: self._show_error(f"{code} 차트 오류", trace),
+            channel=f"chart:{id(window)}",
+        )
+
+    def _reload_chart(self, code: str, options: ChartDisplayOptions) -> None:
         window = self.sender()
         if isinstance(window, ChartWindow):
-            window.status.setText(f"{code} 차트 자료를 다시 불러오는 중입니다...")
-            self._tasks.submit(lambda: self._main.prepare_chart(code, limit=limit, timeframe=timeframe),
-                               on_result=lambda bundle,w=window,c=code: w.show_bundle(c, bundle),
-                               on_error=lambda trace: self._show_error(f"{code} 차트 오류", trace),
-                               channel=f"chart:{id(window)}")
+            self._remember_chart_display_options(options)
+            self._request_chart(window, code)
 
     def _sync_selection(self, *_args) -> None:
         if self.result_actions.synchronized() and self._sync_chart_window and self._sync_chart_window.isVisible():

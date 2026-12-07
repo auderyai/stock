@@ -49,11 +49,11 @@ class WeeklyGainerSignalSource:
                 membership_as_of,
                 row.rank,
                 row.stock_code,
-                Decimal(str(row.change_pct)),
+                Decimal(str(row.weekly_change_pct)),
                 Decimal(str(row.close)),
             )
             for row in rows
-            if row.change_pct is not None
+            if row.weekly_change_pct is not None
         ]
 
 
